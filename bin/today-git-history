@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+today-git-history
+
+Summarize today's Git activity across repositories under a root directory.
+
+Usage:
+  today-git-history [ROOT_DIR] [--date YYYY-MM-DD] [--author-email EMAIL] [--author-name NAME] [--max-depth N] [--show-touched-files] [--show-uncommitted]
+
+Options:
+  --date YYYY-MM-DD     Override the date to inspect. Default: today in local time.
+  --author-email EMAIL  Match authored commits by email. Default: repo config or global git config.
+  --author-name NAME    Match authored commits by name when email is unavailable.
+  --max-depth N         Search depth for nested repositories. Default: 2.
+  --show-touched-files  Include files touched today in the current worktree.
+  --show-uncommitted    Include the full list of current uncommitted changes.
+  -h, --help            Show this help message.
+EOF
+}
+
+ROOT_DIR="$PWD"
+TODAY="$(date '+%Y-%m-%d')"
+SEARCH_MAX_DEPTH=2
+SHOW_TOUCHED_FILES=0
+SHOW_UNCOMMITTED=0
+
+GLOBAL_EMAIL="$(git config --global user.email 2>/dev/null || true)"
+GLOBAL_NAME="$(git config --global user.name 2>/dev/null || true)"
+AUTHOR_EMAIL="${GLOBAL_EMAIL}"
+AUTHOR_NAME="${GLOBAL_NAME}"
+
+if [[ $# -gt 0 && "${1:-}" != --* ]]; then
+  ROOT_DIR="$1"
+  shift
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --date)
+      TODAY="${2:?missing value for --date}"
+      shift 2
+      ;;
+    --author-email)
+      AUTHOR_EMAIL="${2:?missing value for --author-email}"
+      shift 2
+      ;;
+    --author-name)
+      AUTHOR_NAME="${2:?missing value for --author-name}"
+      shift 2
+      ;;
+    --max-depth)
+      SEARCH_MAX_DEPTH="${2:?missing value for --max-depth}"
+      shift 2
+      ;;
+    --show-touched-files)
+      SHOW_TOUCHED_FILES=1
+      shift
+      ;;
+    --show-uncommitted)
+      SHOW_UNCOMMITTED=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown argument: %s\n\n' "$1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+print_section() {
+  local title="$1"
+  printf '\n%s\n' "$title"
+}
+
+print_list_or_dash() {
+  local content="$1"
+  if [[ -n "$content" ]]; then
+    printf '%s\n' "$content"
+  else
+    printf -- '- none\n'
+  fi
+}
+
+resolve_repo_author_email() {
+  local repo="$1"
+  local repo_email
+
+  repo_email="$(git -C "$repo" config user.email 2>/dev/null || true)"
+  if [[ -n "$repo_email" ]]; then
+    printf '%s' "$repo_email"
+  else
+    printf '%s' "$AUTHOR_EMAIL"
+  fi
+}
+
+resolve_repo_author_name() {
+  local repo="$1"
+  local repo_name
+
+  repo_name="$(git -C "$repo" config user.name 2>/dev/null || true)"
+  if [[ -n "$repo_name" ]]; then
+    printf '%s' "$repo_name"
+  else
+    printf '%s' "$AUTHOR_NAME"
+  fi
+}
+
+collect_today_commits() {
+  local repo="$1"
+  local repo_email repo_name short_hash author_name author_email subject
+  local commits=""
+
+  repo_email="$(resolve_repo_author_email "$repo")"
+  repo_name="$(resolve_repo_author_name "$repo")"
+
+  while IFS=$'\t' read -r short_hash author_name author_email subject; do
+    [[ -n "$short_hash" ]] || continue
+
+    if [[ -n "$repo_email" ]]; then
+      [[ "$author_email" == "$repo_email" ]] || continue
+    elif [[ -n "$repo_name" ]]; then
+      [[ "$author_name" == "$repo_name" ]] || continue
+    else
+      continue
+    fi
+
+    commits+="- ${short_hash} ${subject}"$'\n'
+  done < <(
+    git -C "$repo" log \
+      --since="${TODAY} 00:00" \
+      --pretty=format:'%h%x09%an%x09%ae%x09%s%n' \
+      2>/dev/null || true
+  )
+
+  printf '%s' "${commits%$'\n'}"
+}
+
+collect_today_touched_files() {
+  local repo="$1"
+  local line code path resolved_path modified_date modified_time
+  local touched=""
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+
+    code="${line:0:2}"
+    path="${line:3}"
+
+    if [[ "$path" == *" -> "* ]]; then
+      path="${path##* -> }"
+    fi
+
+    resolved_path="$repo/$path"
+
+    if [[ "$code" == *D* ]]; then
+      touched+="- ${code} ${path} (deleted; current uncommitted change)"$'\n'
+      continue
+    fi
+
+    [[ -e "$resolved_path" ]] || continue
+
+    modified_date="$(stat -f '%Sm' -t '%Y-%m-%d' "$resolved_path" 2>/dev/null || true)"
+    [[ "$modified_date" == "$TODAY" ]] || continue
+
+    modified_time="$(stat -f '%Sm' -t '%H:%M' "$resolved_path" 2>/dev/null || true)"
+    touched+="- ${code} ${path} (${modified_time})"$'\n'
+  done < <(git -C "$repo" status --porcelain 2>/dev/null || true)
+
+  printf '%s' "${touched%$'\n'}"
+}
+
+collect_all_uncommitted_changes() {
+  local repo="$1"
+  local line path
+  local changes=""
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    path="${line:3}"
+    if [[ "$path" == *" -> "* ]]; then
+      path="${path##* -> }"
+    fi
+    changes+="- ${line:0:2} ${path}"$'\n'
+  done < <(git -C "$repo" status --porcelain 2>/dev/null || true)
+
+  printf '%s' "${changes%$'\n'}"
+}
+
+repo_count=0
+active_repo_count=0
+
+printf '# Git Activity Summary for %s\n' "$TODAY"
+printf 'Root: %s\n' "$ROOT_DIR"
+printf 'Signals: authored commits today'
+if [[ "$SHOW_TOUCHED_FILES" -eq 1 ]]; then
+  printf ', files touched today in the worktree'
+fi
+if [[ "$SHOW_UNCOMMITTED" -eq 1 ]]; then
+  printf ', current uncommitted changes'
+fi
+printf '.\n'
+
+while IFS= read -r git_dir; do
+  repo="${git_dir%/.git}"
+  repo_count=$((repo_count + 1))
+
+  if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    continue
+  fi
+
+  branch="$(git -C "$repo" branch --show-current 2>/dev/null || true)"
+  today_commits="$(collect_today_commits "$repo")"
+  touched_today=""
+  if [[ "$SHOW_TOUCHED_FILES" -eq 1 ]]; then
+    touched_today="$(collect_today_touched_files "$repo")"
+  fi
+  uncommitted_changes=""
+  if [[ "$SHOW_UNCOMMITTED" -eq 1 ]]; then
+    uncommitted_changes="$(collect_all_uncommitted_changes "$repo")"
+  fi
+
+  if [[ -z "$today_commits" && ( "$SHOW_TOUCHED_FILES" -eq 0 || -z "$touched_today" ) && ( "$SHOW_UNCOMMITTED" -eq 0 || -z "$uncommitted_changes" ) ]]; then
+    continue
+  fi
+
+  active_repo_count=$((active_repo_count + 1))
+
+  printf '\n## %s' "$(basename "$repo")"
+  if [[ -n "$branch" ]]; then
+    printf ' [%s]' "$branch"
+  fi
+  printf '\n'
+  printf 'Path: %s\n' "$repo"
+
+  print_section 'Today commits'
+  print_list_or_dash "$today_commits"
+
+  if [[ "$SHOW_TOUCHED_FILES" -eq 1 ]]; then
+    print_section 'Today touched files'
+    print_list_or_dash "$touched_today"
+  fi
+
+  if [[ "$SHOW_UNCOMMITTED" -eq 1 ]]; then
+    print_section 'Current uncommitted changes'
+    print_list_or_dash "$uncommitted_changes"
+  fi
+done < <(find "$ROOT_DIR" -mindepth 1 -maxdepth "$SEARCH_MAX_DEPTH" -name .git -type d | sort)
+
+printf '\nScanned %d repositories, found activity in %d.\n' "$repo_count" "$active_repo_count"
