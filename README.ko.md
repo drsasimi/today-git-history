@@ -34,6 +34,14 @@
   --author-name "Your Name"
 ```
 
+특정 저장소나 디렉터리 하위 전체를 제외하려면 `--exclude` 옵션을 사용하면 됩니다. 여러 번 반복해서 줄 수 있습니다.
+
+```bash
+./bin/today-git-history /path/to/your/repos \
+  --exclude /path/to/your/repos/work-journal \
+  --exclude /path/to/your/repos/archive
+```
+
 현재 미커밋 변경 목록 전체를 포함하려면 `--show-uncommitted` 옵션을 추가하면 됩니다.
 
 ```bash
@@ -60,6 +68,7 @@ Today commits
 ## 참고 사항
 
 - 커밋 작성자 판별은 저장소별 `user.email`을 우선 사용하고, 없으면 전역 `user.email`을 사용합니다.
+- 제외 경로는 저장소 루트와 정확히 일치하거나, 해당 디렉터리 아래에 있는 저장소 전체에 적용됩니다.
 - 오늘 수정한 파일 판별은 선택한 날짜 기준의 현재 미커밋 파일 수정 시각에 기반합니다.
 - 오늘 수정한 파일 목록은 기본적으로 숨겨지며, `--show-touched-files` 옵션을 줄 때만 표시됩니다.
 - 전체 미커밋 변경 목록은 기본적으로 숨겨지며, `--show-uncommitted` 옵션을 줄 때만 표시됩니다.

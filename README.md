@@ -34,6 +34,14 @@ You can also override the date or author identity:
   --author-name "Your Name"
 ```
 
+To skip a repository or a whole directory subtree, add `--exclude`. You can repeat it more than once.
+
+```bash
+./bin/today-git-history /path/to/your/repos \
+  --exclude /path/to/your/repos/work-journal \
+  --exclude /path/to/your/repos/archive
+```
+
 To include the full list of current uncommitted changes, add `--show-uncommitted`.
 
 ```bash
@@ -60,6 +68,7 @@ Today commits
 ## Notes
 
 - commit detection prefers repo-level `user.email`, then global `user.email`
+- excluded paths match either an exact repository path or any repository under that directory
 - touched files are based on current uncommitted file mtimes for the selected date
 - touched files are hidden by default and shown only with `--show-touched-files`
 - the full uncommitted change list is hidden by default and shown only with `--show-uncommitted`

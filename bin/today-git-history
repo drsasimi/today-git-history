@@ -9,13 +9,14 @@ today-git-history
 Summarize today's Git activity across repositories under a root directory.
 
 Usage:
-  today-git-history [ROOT_DIR] [--date YYYY-MM-DD] [--author-email EMAIL] [--author-name NAME] [--max-depth N] [--show-touched-files] [--show-uncommitted]
+  today-git-history [ROOT_DIR] [--date YYYY-MM-DD] [--author-email EMAIL] [--author-name NAME] [--max-depth N] [--exclude PATH] [--show-touched-files] [--show-uncommitted]
 
 Options:
   --date YYYY-MM-DD     Override the date to inspect. Default: today in local time.
   --author-email EMAIL  Match authored commits by email. Default: repo config or global git config.
   --author-name NAME    Match authored commits by name when email is unavailable.
   --max-depth N         Search depth for nested repositories. Default: 2.
+  --exclude PATH        Exclude a repository path or a parent directory. Repeatable.
   --show-touched-files  Include files touched today in the current worktree.
   --show-uncommitted    Include the full list of current uncommitted changes.
   -h, --help            Show this help message.
@@ -27,6 +28,7 @@ TODAY="$(date '+%Y-%m-%d')"
 SEARCH_MAX_DEPTH=2
 SHOW_TOUCHED_FILES=0
 SHOW_UNCOMMITTED=0
+EXCLUDED_PATHS=()
 
 GLOBAL_EMAIL="$(git config --global user.email 2>/dev/null || true)"
 GLOBAL_NAME="$(git config --global user.name 2>/dev/null || true)"
@@ -54,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --max-depth)
       SEARCH_MAX_DEPTH="${2:?missing value for --max-depth}"
+      shift 2
+      ;;
+    --exclude)
+      EXCLUDED_PATHS+=("${2:?missing value for --exclude}")
       shift 2
       ;;
     --show-touched-files)
@@ -88,6 +94,35 @@ print_list_or_dash() {
   else
     printf -- '- none\n'
   fi
+}
+
+normalize_path() {
+  local path="$1"
+
+  if [[ -d "$path" ]]; then
+    (
+      cd "$path" >/dev/null 2>&1
+      pwd -P
+    )
+  else
+    printf '%s' "$path"
+  fi
+}
+
+is_excluded_repo() {
+  local repo="$1"
+  local repo_path excluded_path
+
+  repo_path="$(normalize_path "$repo")"
+
+  for excluded_path in "${EXCLUDED_PATHS[@]}"; do
+    excluded_path="$(normalize_path "$excluded_path")"
+    if [[ "$repo_path" == "$excluded_path" || "$repo_path" == "$excluded_path"/* ]]; then
+      return 0
+    fi
+  done
+
+  return 1
 }
 
 resolve_repo_author_email() {
@@ -211,11 +246,16 @@ printf '.\n'
 
 while IFS= read -r git_dir; do
   repo="${git_dir%/.git}"
-  repo_count=$((repo_count + 1))
 
   if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     continue
   fi
+
+  if is_excluded_repo "$repo"; then
+    continue
+  fi
+
+  repo_count=$((repo_count + 1))
 
   branch="$(git -C "$repo" branch --show-current 2>/dev/null || true)"
   today_commits="$(collect_today_commits "$repo")"
